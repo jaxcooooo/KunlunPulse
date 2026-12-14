@@ -1,0 +1,11 @@
+.deps/
+results/
+*.local.yaml
+__pycache__/
+
+.venv/
+datasets/*
+!datasets/kunlunpulse_zh_128k.jsonl
+!datasets/kunlunpulse_zh_200k.jsonl
+!datasets/META.json
+.env

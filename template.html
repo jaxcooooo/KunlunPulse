@@ -1,0 +1,40 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KunlunPulse · 大模型性能测试报告</title>
+<style>
+body{font:15px/1.6 system-ui;color:#18374c;background:#f4f7fa;margin:3vw auto;width:94%;max-width:1500px}
+header{border-bottom:2px solid #197569;padding-bottom:16px}h1{margin:0}small{letter-spacing:2px;color:#197569}
+select,input{padding:8px;border:1px solid #c1d3db;border-radius:5px}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:14px}
+article,details{background:white;padding:18px;border:1px solid #dfe8eb;border-radius:8px}
+details{margin:14px 0}summary{cursor:pointer;font-weight:650}.scroll{overflow:auto;max-height:480px}
+table{border-collapse:collapse;font:13px/1.6 monospace;white-space:nowrap;width:100%}
+td{padding:7px 12px;border-bottom:1px solid #edf1f3}tr:first-child{position:sticky;top:0;background:#18374c;color:white}
+.bar{display:grid;grid-template-columns:55px 1fr 76px;gap:8px;align-items:center;font-size:13px;margin:8px 0}
+i{height:9px;background:#178477}#overview{font-size:18px;font-weight:600}
+</style>
+<header><small>KunlunPulse / BENCHMARK</small><h1>大模型性能测试报告</h1>@@TITLE@@</header>
+<p id="overview"></p><p>查看并发趋势　<select id="bucket"></select>　横向条形按各图最大值缩放</p>
+<section></section>
+<p>时间单位为秒，Rate 为单请求生成速度，Output TPS 为整体输出吞吐。时延和吞吐取成功请求，预热单列。缺失值显示 —。</p>
+<label>筛选失败明细　<input placeholder="档位、状态码或请求 ID" id="search"></label>
+@@TABLES@@
+<script>
+const rows=@@DATA@@, sel=document.querySelector('select'), grid=document.querySelector('section');
+const sum=k=>rows.reduce((n,r)=>n+r[k],0);
+document.querySelector('#overview').textContent=rows.length+' 组记录　正式请求 '+sum('requests')+'　成功 '+sum('success')+'　失败 '+sum('failed')+'　成功率 '+(sum('requests')?(100*sum('success')/sum('requests')).toFixed(2)+'%':'—');
+for(const b of new Set(rows.map(r=>r.bucket)))sel.add(new Option(b,b));
+sel.onchange=()=>{
+ grid.replaceChildren();
+ const group=rows.filter(r=>r.bucket===sel.value);
+ for(const [k,label] of Object.entries({ttft_s_p50:'首包 P50 · s',ttft_s_p90:'首包 P90 · s',ttft_s_p99:'首包 P99 · s',ttlt_s_avg:'平均总时延 · s',rate_avg:'单流 Rate · tok/s',output_tps:'输出 TPS · tok/s',success_pct:'成功率 · %',cache_pct:'缓存命中率 · %'})){
+  const card=document.createElement('article');card.textContent=label;
+  const max=Math.max(1e-12,...group.map(r=>r[k]||0));
+  for(const r of group){
+   const line=document.createElement('div');line.className='bar';
+   const bar=document.createElement('i');bar.style.width=(100*(r[k]||0)/max)+'%';
+   line.append('P '+r.parallel,bar,r[k]==null?'—':String(+r[k].toPrecision(5)));card.append(line)
+  }grid.append(card)
+ }
+};sel.onchange();
+document.querySelector('#search').oninput=e=>{for(const d of document.querySelectorAll('details'))if(d.firstChild.textContent==='失败明细')for(const row of d.querySelectorAll('tr:not(:first-child)'))row.hidden=!row.textContent.toLowerCase().includes(e.target.value.toLowerCase())};
+</script></html>

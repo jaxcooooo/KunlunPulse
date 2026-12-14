@@ -1,0 +1,17 @@
+{
+  "format": "JSONL",
+  "buckets": {
+    "128k": {
+      "file": "kunlunpulse_zh_128k.jsonl",
+      "count": 200,
+      "sha256": "9f04c534a9885853bdbfb07854b389e14a4cd5f8b515c2ba9a0d3cfff3e62057",
+      "redactions": 2
+    },
+    "200k": {
+      "file": "kunlunpulse_zh_200k.jsonl",
+      "count": 150,
+      "sha256": "49fdd346e5b081fdc430057867f6be585b9fbb524e2496f653ab7f02deb3934a",
+      "redactions": 0
+    }
+  }
+}
