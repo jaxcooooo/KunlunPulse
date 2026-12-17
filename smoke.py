@@ -30,7 +30,50 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-if __name__ == '__main__':
+def check_reports(folder, results):
+    from openpyxl import load_workbook
+    workbook = load_workbook(folder / "report.xlsx")
+    assert workbook["性能指标"].max_row == len(results) + 1
+    sheet = workbook.active
+    assert sheet.title == "核心指标" and sheet.freeze_panes == "C2"
+    assert sheet.auto_filter.ref == sheet.dimensions
+    html = (folder / "report.html").read_text(encoding="utf8")
+    labels = ["上下文", "并发", "P50 TTFT(s)", "P95 TTFT(s)", "P90 TTFT(s)", "P5 Rate(t/s)",
+              "P50 Rate(t/s)", "P95 Rate(t/s)", "Avg Cache Hit Ratio"]
+    assert [cell.value for cell in sheet[1]] == labels
+    assert "".join(f'<th scope="col">{label}</th>' for label in labels) in html
+    assert "@@" not in html
+    workbook.close()
+    return sheet, html
+
+
+def report_only():
+    """不依赖模型、分词器或 EvalScope 的本地报告回归检查。"""
+    from report import write_reports
+    cfg = dict(model=dict(name="mock", protocol="openai"),
+               report=dict(html=True, excel=True, include_warmup=False, include_failure_details=False))
+    plan = [dict(bucket="200k", parallel=1), dict(bucket="128k", parallel=4)]
+    results = [
+        dict(metrics=dict(**plan[1], requests=1, success=0, failed=1),
+             errors=[dict(kind="timeout")]),
+        dict(metrics=dict(**plan[0], requests=3, success=3, failed=0, ttft_s_p50=0,
+                          ttft_s_p95=3.5, ttft_s_p90=2, rate_p5=1, rate_p50=2, rate_p95=3,
+                          cache_pct=98.445), errors=[]),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        write_reports(folder, dict(run="mock", config=cfg, plan=plan, results=results, evalscope="1.9.1"))
+        sheet, html = check_reports(folder, results)
+        assert [c.value for c in sheet[2]] == ["200K", 1, 0, 3.5, 2, 1, 2, 3, 0.98445]
+        assert [c.value for c in sheet[3][2:]] == ["—"] * 7
+        assert all(v in html for v in ("75.00%", "0.0000", "98.45%"))
+        assert 'id="search"' not in html and "预热记录" not in html
+    print("PASS: offline reports")
+
+
+if __name__ == '__main__' and sys.argv[1:] == ["--report-only"]:
+    report_only()
+elif __name__ == '__main__':
     with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server, tempfile.TemporaryDirectory() as tmp:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         from run import execute
@@ -46,12 +89,12 @@ if __name__ == '__main__':
         assert calls == [1,1,16,16,16]
         assert json.loads((Path(tmp)/"warmup.json").read_text())["success"] == 2
         from report import collect, write_reports
-        from openpyxl import load_workbook
         result = collect(Path(tmp),point,0)
         assert result["metrics"]["success"] == 3
         assert result["metrics"]["requests"] == 3
         assert result["metrics"].get("cache_pct") == 30
         write_reports(Path(tmp), dict(run="mock",config=cfg,plan=[point],results=[result],evalscope="1.9.1"))
-        assert load_workbook(Path(tmp)/"report.xlsx")["性能指标"].max_row == 2
-        assert "ttft_s" in (Path(tmp)/"report.html").read_text()
+        sheet, html = check_reports(Path(tmp), [result])
+        assert sheet["I2"].value == 0.3 and sheet["I2"].number_format == "0.00%"
+        assert "30.00%" in html and "ttft_s" in html
         print("PASS: warmup, formal, cache, HTML, XLSX")

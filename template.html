@@ -1,40 +1,123 @@
-<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>KunlunPulse · 大模型性能测试报告</title>
 <style>
-body{font:15px/1.6 system-ui;color:#18374c;background:#f4f7fa;margin:3vw auto;width:94%;max-width:1500px}
-header{border-bottom:2px solid #197569;padding-bottom:16px}h1{margin:0}small{letter-spacing:2px;color:#197569}
-select,input{padding:8px;border:1px solid #c1d3db;border-radius:5px}
-section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:14px}
-article,details{background:white;padding:18px;border:1px solid #dfe8eb;border-radius:8px}
-details{margin:14px 0}summary{cursor:pointer;font-weight:650}.scroll{overflow:auto;max-height:480px}
-table{border-collapse:collapse;font:13px/1.6 monospace;white-space:nowrap;width:100%}
-td{padding:7px 12px;border-bottom:1px solid #edf1f3}tr:first-child{position:sticky;top:0;background:#18374c;color:white}
-.bar{display:grid;grid-template-columns:55px 1fr 76px;gap:8px;align-items:center;font-size:13px;margin:8px 0}
-i{height:9px;background:#178477}#overview{font-size:18px;font-weight:600}
+*{box-sizing:border-box}
+body{font:14px/1.5 system-ui,sans-serif;color:#18374c;background:#f4f7fa;margin:24px auto;width:94%;max-width:1500px;font-variant-numeric:tabular-nums}
+h1,h2,h3,dl,dd{margin:0}
+h1{font-size:24px}h2{font-size:18px}h3{font-size:15px}
+header{border-bottom:2px solid #197569;padding-bottom:14px;overflow-wrap:anywhere}
+small{letter-spacing:1.5px;color:#16665e;font-weight:700}
+.title,.heading,dl{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 20px}
+.title strong{font-size:18px;color:#16665e}
+dl{margin-top:10px}
+dl div{display:flex;gap:6px}
+dt,.note{color:#516979;font-size:13px}
+#overview,.scroll.core,#charts,details{background:white;border:1px solid #dbe5eb;border-radius:8px}
+#overview{padding:14px 0;display:grid;grid-template-columns:repeat(5,1fr);gap:0;margin-top:16px}
+#overview div{display:block;padding:0 18px;border-left:1px solid #e0e9ee}
+#overview div:first-child{border:0}
+#overview dd{font-size:23px;font-weight:650}
+.heading{justify-content:space-between;margin:20px 0 10px;align-items:center}
+.note{margin:8px 0}
+select,input{padding:7px 10px;border:1px solid #b9cbd7;border-radius:5px;background:white;color:inherit;font:inherit;max-width:100%}
+.scroll{overflow:auto;max-height:480px}
+table{border-collapse:separate;border-spacing:0;font:13px/1.5 monospace;white-space:nowrap;width:100%}
+th,td{padding:7px 12px;border-bottom:1px solid #eaf0f4}
+th,details tr:first-child td{position:sticky;top:0;background:#18374c;color:white;font-weight:600}
+.core{max-height:65vh}
+.core table{font:inherit;text-align:right;font-variant-numeric:tabular-nums}
+.core th{padding:10px 12px}
+.core th:nth-child(n+3){background:#16665e}
+.core th:nth-child(n+6){background:#29558b}
+.core th:last-child{background:#875517}
+.core :is(th,td):first-child{text-align:left;font-weight:600}
+.core td:nth-child(n+3):nth-child(-n+5){background:#f0f9f7;color:#134d48}
+.core td:nth-child(n+6):nth-child(-n+8){background:#f2f7fe;color:#234974}
+.core td:last-child{background:#fff9ef;color:#75511f}
+.core tr:hover td{background:#e1eef2}
+.core tbody:empty:after{content:"暂无测试结果";display:block;padding:14px}
+#charts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:#dbe5eb;overflow:hidden}
+#charts[hidden]{display:none}
+article{padding:16px 18px;background:white;color:#16665e}
+article:nth-child(n+4){color:#29558b}
+article:last-child{grid-column:1/-1;color:#875517}
+.bar{display:grid;grid-template-columns:64px 1fr minmax(70px,max-content);gap:8px;align-items:center;font-size:13px;margin-top:8px}
+.bar i{height:9px;background:currentColor;border-radius:2px}
+.bar span{text-align:right}
+details{padding:14px 16px;margin:10px 0}
+summary{cursor:pointer;font-weight:650}
+details[open] summary,details label{margin-bottom:10px}
+details label{display:block}
+@media(max-width:950px){#charts{grid-template-columns:1fr}#overview div{padding:0 10px}}
+@media(max-width:680px){
+ body{margin:12px auto}h1{font-size:20px}
+ #overview{grid-template-columns:repeat(3,1fr);row-gap:10px}
+ #overview div:nth-child(4){border:0}#overview dd{font-size:18px}
+ dl div{flex-wrap:wrap}dt,.note{font-size:12px}
+}
 </style>
-<header><small>KunlunPulse / BENCHMARK</small><h1>大模型性能测试报告</h1>@@TITLE@@</header>
-<p id="overview"></p><p>查看并发趋势　<select id="bucket"></select>　横向条形按各图最大值缩放</p>
-<section></section>
-<p>时间单位为秒，Rate 为单请求生成速度，Output TPS 为整体输出吞吐。时延和吞吐取成功请求，预热单列。缺失值显示 —。</p>
-<label>筛选失败明细　<input placeholder="档位、状态码或请求 ID" id="search"></label>
+<header>
+ <small>KunlunPulse / BENCHMARK</small>
+ <div class="title"><h1>大模型性能测试报告</h1><strong>@@MODEL@@</strong></div>
+ <dl>@@INFO@@</dl>
+</header>
+<dl id="overview" aria-label="测试结果概览">@@OVERVIEW@@</dl>
+<div class="heading"><h2>核心性能指标</h2><span class="note">首包延迟越低越好　单请求生成速度越高越好　缓存命中率供参考</span></div>
+<div class="scroll core">
+ <table aria-label="核心性能指标">
+  <thead><tr>@@CORE_HEAD@@</tr></thead>
+  <tbody>@@CORE_BODY@@</tbody>
+ </table>
+</div>
+<p class="note">TTFT 单位为秒，Rate 单位为 Token/s。缓存命中率按输入 Token 数加权，缺少明细时使用可用的 EvalScope 汇总值。缺失值显示为 —。</p>
+<div class="heading"><h2>核心指标并发趋势</h2><label>上下文　<select id="bucket"></select></label></div>
+<section id="charts"></section>
+<p class="note">横条按各图最大值缩放。时延和吞吐仅统计成功请求，预热单列。</p>
 @@TABLES@@
 <script>
-const rows=@@DATA@@, sel=document.querySelector('select'), grid=document.querySelector('section');
-const sum=k=>rows.reduce((n,r)=>n+r[k],0);
-document.querySelector('#overview').textContent=rows.length+' 组记录　正式请求 '+sum('requests')+'　成功 '+sum('success')+'　失败 '+sum('failed')+'　成功率 '+(sum('requests')?(100*sum('success')/sum('requests')).toFixed(2)+'%':'—');
-for(const b of new Set(rows.map(r=>r.bucket)))sel.add(new Option(b,b));
-sel.onchange=()=>{
- grid.replaceChildren();
- const group=rows.filter(r=>r.bucket===sel.value);
- for(const [k,label] of Object.entries({ttft_s_p50:'首包 P50 · s',ttft_s_p90:'首包 P90 · s',ttft_s_p99:'首包 P99 · s',ttlt_s_avg:'平均总时延 · s',rate_avg:'单流 Rate · tok/s',output_tps:'输出 TPS · tok/s',success_pct:'成功率 · %',cache_pct:'缓存命中率 · %'})){
-  const card=document.createElement('article');card.textContent=label;
-  const max=Math.max(1e-12,...group.map(r=>r[k]||0));
-  for(const r of group){
-   const line=document.createElement('div');line.className='bar';
-   const bar=document.createElement('i');bar.style.width=(100*(r[k]||0)/max)+'%';
-   line.append('P '+r.parallel,bar,r[k]==null?'—':String(+r[k].toPrecision(5)));card.append(line)
-  }grid.append(card)
- }
-};sel.onchange();
-document.querySelector('#search').oninput=e=>{for(const d of document.querySelectorAll('details'))if(d.firstChild.textContent==='失败明细')for(const row of d.querySelectorAll('tr:not(:first-child)'))row.hidden=!row.textContent.toLowerCase().includes(e.target.value.toLowerCase())};
-</script></html>
+const rows=@@DATA@@, metrics=@@CORE_METRICS@@;
+const sel=document.querySelector('#bucket'), grid=document.querySelector('#charts');
+const tableRows=document.querySelector('.core tbody').rows;
+const groups=new Map();
+rows.forEach((row,index)=>{
+  const bucket=row.bucket.toUpperCase();
+  if(!groups.has(bucket)) groups.set(bucket,[]);
+  groups.get(bucket).push({row,cells:tableRows[index].cells});
+});
+for(const bucket of groups.keys()) sel.add(new Option(bucket,bucket));
+sel.disabled=!groups.size;
+function renderCharts(){
+  grid.replaceChildren();
+  const group=groups.get(sel.value) || [];
+  if(!group.length){grid.hidden=true;return}
+  metrics.forEach(([key,label],index)=>{
+    const card=document.createElement('article'), title=document.createElement('h3');
+    title.textContent=label;
+    card.append(title);
+    const max=group.reduce((n,{row})=>Math.max(n,row[key]??0),0);
+    for(const {row,cells} of group){
+      const line=document.createElement('div'), bar=document.createElement('i'), value=document.createElement('span');
+      line.className='bar';
+      bar.style.width=(max>0 && row[key]!=null ? 100*row[key]/max : 0)+'%';
+      // 缩放使用原始数值，显示沿用汇总表的舍入结果。
+      value.textContent=cells[index+2].textContent;
+      line.append('并发 '+row.parallel,bar,value);
+      card.append(line);
+    }
+    grid.append(card);
+  });
+}
+sel.onchange=renderCharts;
+renderCharts();
+const search=document.querySelector('#search');
+if(search) search.oninput=()=>{
+  const query=search.value.trim().toLowerCase();
+  for(const row of search.closest('details').querySelectorAll('tr:not(:first-child)')){
+    row.hidden=!row.textContent.toLowerCase().includes(query);
+  }
+};
+</script>
+</html>

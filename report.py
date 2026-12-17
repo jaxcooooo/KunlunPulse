@@ -1,6 +1,8 @@
 """统一统计与离线输出。仅解码基础类型，禁止 pickle 导入对象。"""
 import base64
 from collections import Counter
+from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from html import escape
 import io
@@ -11,6 +13,41 @@ import re
 import sqlite3
 from contextlib import closing
 from statistics import fmean
+
+
+# HTML 概览、并发趋势和 Excel 首页使用同一组指标与列序。
+CORE_METRICS = (
+    ("ttft_s_p50", "P50 TTFT(s)"),
+    ("ttft_s_p95", "P95 TTFT(s)"),
+    ("ttft_s_p90", "P90 TTFT(s)"),
+    ("rate_p5", "P5 Rate(t/s)"),
+    ("rate_p50", "P50 Rate(t/s)"),
+    ("rate_p95", "P95 Rate(t/s)"),
+    ("cache_pct", "Avg Cache Hit Ratio"),
+)
+
+
+def ordered_metrics(metrics, plan):
+    # 仅重排展示行，保留原始结果和完整指标的执行顺序。
+    order = {}
+    for item in [*plan, *metrics]:
+        order.setdefault(item["bucket"].upper(), len(order))
+    return sorted(metrics, key=lambda m: (order[m["bucket"].upper()], int(m["parallel"])))
+
+
+def core_table(metrics):
+    rows = [["上下文", "并发"] + [label for _, label in CORE_METRICS]]
+    for m in metrics:
+        rows.append([m["bucket"].upper(), int(m["parallel"])] + [m.get(k) for k, _ in CORE_METRICS])
+    return rows
+
+
+def core_display(key, value):
+    if value is None:
+        return "—"
+    precision = Decimal("0.0001" if key.startswith("ttft") else "0.01")
+    rounded = Decimal(str(value)).quantize(precision, rounding=ROUND_HALF_UP)
+    return f"{rounded:f}" + ("%" if key == "cache_pct" else "")
 
 
 class Plain(pickle.Unpickler):
@@ -135,59 +172,144 @@ def matrix(rows):
     return [keys] + [[row.get(k) for k in keys] for row in rows] if keys else [["无记录"]]
 
 
-def write_reports(root,data):
+def write_reports(root, data):
     cfg = data["config"]
     opt = cfg["report"]
     results = data["results"]
-    (root/"metrics.json").write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf8")
+    # 正常配置已剥离密钥，离线导入旧配置时也不输出明文。
+    if "api_key" in cfg["model"]:
+        model = {k: v for k, v in cfg["model"].items() if k != "api_key"}
+        cfg = dict(cfg, model=model)
+        data = dict(data, config=cfg)
+    (root/"metrics.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
     metrics = [x["metrics"] for x in results]
+    ordered = ordered_metrics(metrics, data["plan"])
     errors = [e for r in results for e in r["errors"]]
-    sheets = {"测试配置":[["参数","值"],["run",data["run"]],["EvalScope",data["evalscope"]]]+
-              [[f"{s}.{k}",str(v)] for s,d in cfg.items() for k,v in d.items()],
-              "执行计划":matrix(data["plan"]), "性能指标":matrix(metrics)}
+    sheets = {
+        "核心指标": core_table(ordered),
+        "测试配置": [["参数", "值"], ["run", data["run"]], ["EvalScope", data["evalscope"]]]
+                    + [[f"{s}.{k}", str(v)] for s, d in cfg.items() for k, v in d.items()],
+        "执行计划": matrix(data["plan"]),
+        "性能指标": matrix(metrics),
+    }
     if opt["include_warmup"]:
         sheets["预热记录"] = matrix([r["warmup"] for r in results])
-    sheets["失败汇总"] = [["类型","次数"]]+[list(x) for x in Counter(e["kind"] for e in errors).items()]
+    sheets["失败汇总"] = [["类型", "次数"]] + [list(x) for x in Counter(e["kind"] for e in errors).items()]
     if opt["include_failure_details"]:
         sheets["失败明细"] = matrix(errors)
     if opt["excel"]:
-        from openpyxl import Workbook
-        from openpyxl.styles import PatternFill, Font
-        from openpyxl.utils import get_column_letter
-        wb = Workbook()
-        wb.properties.title = "KunlunPulse · 大模型性能测试报告"
-        wb.remove(wb.active)
-        for title, rows in sheets.items():
-            ws = wb.create_sheet(title)
-            for index,row in enumerate(rows,1):
-                ws.append([re.sub(r'[\x00-\x1f]'," ",x) if isinstance(x,str) else x for x in row])
-                for cell in ws[index]:
-                    if cell.data_type=="f":
-                        cell.data_type="s"
-                    if isinstance(cell.value,float):
-                        cell.number_format="0.000000"
-            for c in ws[1]:
-                c.fill=PatternFill("solid",fgColor="173852")
-                c.font=Font(bold=True,color="FFFFFF")
-                ws.column_dimensions[get_column_letter(c.column)].width=max(16,len(str(c.value))+5)
-            if title=="测试配置":
-                ws.column_dimensions["A"].width=36
-                ws.column_dimensions["B"].width=64
-            ws.freeze_panes="B2"
-            ws.auto_filter.ref=ws.dimensions
-        wb.save(root/"report.xlsx")
+        write_excel(root / "report.xlsx", sheets)
     if opt["html"]:
-        def fmt(x):
-            return "—" if x is None else f"{x:.6g}" if isinstance(x,float) else escape(str(x))
-        tables=[]
-        for title, rows in sheets.items():
-            body="".join("<tr>"+"".join(f"<td>{fmt(v)}</td>" for v in row)+"</tr>" for row in rows)
-            tables.append(f'<details {"open" if title not in ("测试配置","执行计划") else ""}><summary>{title}</summary>'
-                          f'<div class="scroll"><table>{body}</table></div></details>')
-        template = Path(__file__).with_name("template.html").read_text(encoding="utf8")
-        model=cfg["model"]
-        label = f"{model['name']} · {model['protocol']} · {data['run']}"
-        html = template.replace("@@DATA@@",json.dumps(metrics).replace("<",r"\u003c"))
-        html = html.replace("@@TITLE@@",escape(label)).replace("@@TABLES@@","".join(tables))
-        (root/"report.html").write_text(html,encoding="utf8")
-    print("结果目录",root)
+        write_html(root / "report.html", data, sheets, ordered)
+    print("结果目录", root)
+
+
+def write_excel(path, sheets):
+    from openpyxl import Workbook
+    from openpyxl.styles import PatternFill, Font
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    wb.properties.title = "KunlunPulse · 大模型性能测试报告"
+    wb.remove(wb.active)
+    for title, rows in sheets.items():
+        ws = wb.create_sheet(title)
+        for index, row in enumerate(rows, 1):
+            ws.append([re.sub(r'[\x00-\x1f]', " ", x) if isinstance(x, str) else x for x in row])
+            for cell in ws[index]:
+                if cell.data_type == "f":
+                    cell.data_type = "s"
+                if isinstance(cell.value, float):
+                    cell.number_format = "0.000000"
+        for c in ws[1]:
+            c.fill = PatternFill("solid", fgColor="173852")
+            c.font = Font(bold=True, color="FFFFFF")
+            ws.column_dimensions[get_column_letter(c.column)].width = max(16, len(str(c.value)) + 5)
+        if title == "测试配置":
+            ws.column_dimensions["A"].width = 36
+            ws.column_dimensions["B"].width = 64
+        ws.freeze_panes = "C2" if title == "核心指标" else "B2"
+        if title == "核心指标":
+            for col, (key, _) in enumerate(CORE_METRICS, 3):
+                if key.startswith("ttft"):
+                    color, fmt = "16665E", "0.0000"
+                elif key.startswith("rate"):
+                    color, fmt = "29558B", "0.00"
+                else:
+                    color, fmt = "875517", "0.00%"
+                ws.cell(1, col).fill = PatternFill("solid", fgColor=color)
+                for idx in range(2, len(rows) + 1):
+                    cell = ws.cell(idx, col)
+                    if cell.value is None:
+                        cell.value = "—"
+                    else:
+                        # 只有 Excel 核心页使用 0–1 的百分比数值。
+                        if key == "cache_pct":
+                            cell.value = float(Decimal(str(cell.value)) / 100)
+                        cell.number_format = fmt
+        ws.auto_filter.ref = ws.dimensions
+    wb.save(path)
+
+
+def report_info(data):
+    cfg = data["config"]
+    perf = cfg.get("perf", {})
+    points = data["plan"] or [r["metrics"] for r in data["results"]]
+    buckets = " / ".join(dict.fromkeys(p["bucket"].upper() for p in points))
+    levels = ", ".join(map(str, sorted({int(p["parallel"]) for p in points})))
+    info = [("协议", cfg["model"].get("protocol"))]
+    # run.py 在创建结果目录时用本地时间生成 Run ID。
+    try:
+        started = datetime.strptime(str(data["run"]), "%Y%m%d_%H%M%S_%f")
+    except ValueError:
+        pass
+    else:
+        info.append(("测试时间", started.strftime("%Y-%m-%d %H:%M:%S")))
+    info.extend([("Run ID", data["run"]), ("EvalScope", data["evalscope"]),
+                 ("计划上下文" if data["plan"] else "上下文", buckets or None),
+                 ("并发", levels or None), ("最大输出 Token", perf.get("max_tokens")),
+                 ("流式输出", {True: "开启", False: "关闭"}.get(perf.get("stream")))])
+    return info
+
+
+def write_html(path, data, sheets, metrics):
+    def fmt(value):
+        return "—" if value is None else escape(str(value))
+
+    def pairs(items):
+        return "".join(f"<div><dt>{key}</dt><dd>{fmt(v)}</dd></div>" for key, v in items)
+
+    def tr(values):
+        return "<tr>" + "".join(f"<td>{fmt(v)}</td>" for v in values) + "</tr>"
+
+    requests, success, failed = (sum(m[k] for m in metrics) for k in ("requests", "success", "failed"))
+    overview = [("测试组数", len(metrics)), ("正式请求", requests), ("成功请求", success),
+                ("失败请求", failed), ("请求成功率", f"{100 * success / requests:.2f}%" if requests else None)]
+    header, *values = sheets["核心指标"]
+    head = "".join(f'<th scope="col">{escape(label)}</th>' for label in header)
+    body = "".join(tr(row[:2] + [core_display(key, v) for (key, _), v in zip(CORE_METRICS, row[2:])])
+                   for row in values)
+
+    tables = []
+    for title in ("性能指标", "测试配置", "执行计划", "预热记录", "失败汇总", "失败明细"):
+        if title not in sheets:
+            continue
+        label = "完整性能指标" if title == "性能指标" else title
+        opened = " open" if failed and title.startswith("失败") else ""
+        search = ('<label>筛选失败明细 <input type="search" id="search" placeholder="档位、状态码或请求 ID"></label>'
+                  if title == "失败明细" else "")
+        rows = "".join(tr(row) for row in sheets[title])
+        tables.append(f'<details{opened}><summary>{label}</summary>{search}'
+                      f'<div class="scroll"><table>{rows}</table></div></details>')
+
+    context = {
+        "MODEL": fmt(data["config"]["model"].get("name")),
+        "INFO": pairs(report_info(data)), "OVERVIEW": pairs(overview),
+        "CORE_HEAD": head, "CORE_BODY": body,
+        "DATA": json.dumps(metrics).replace("<", r"\u003c"),
+        "CORE_METRICS": json.dumps(CORE_METRICS),
+        "TABLES": "".join(tables),
+    }
+    template = Path(__file__).with_name("template.html").read_text(encoding="utf8")
+    html = re.sub(r"@@([A-Z_]+)@@", lambda m: context[m[1]], template)
+    path.write_text(html, encoding="utf8")
