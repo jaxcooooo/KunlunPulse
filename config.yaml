@@ -5,5 +5,5 @@ model:
   api_key: ""  # 推荐留空，通过环境变量 MODEL_API_KEY 读取
 perf:
   buckets: [128k, 200k]
-  concurrency: [1, 8, 32, 64, 128]
+  concurrency: [1, 8, 32, 64]
 warmup: 8
