@@ -51,6 +51,8 @@ details{padding:14px 16px;margin:10px 0}
 summary{cursor:pointer;font-weight:650}
 details[open] summary,details label{margin-bottom:10px}
 details label{display:block}
+#search{min-width:min(300px,100%)}
+details:has(#search) td:last-child{white-space:pre-wrap;overflow-wrap:anywhere;min-width:320px;max-width:760px}
 @media(max-width:950px){#charts{grid-template-columns:1fr}#overview div{padding:0 10px}}
 @media(max-width:680px){
  body{margin:12px auto}h1{font-size:20px}

@@ -21,10 +21,11 @@ python run.py --profile standard --dry-run
 
 ## 2. 配置模型
 
-建议首次使用时创建本地配置，后续直接编辑 `bench.local.yaml`。该文件已被 Git 忽略。
+默认读取项目根目录的 `config.yaml`。如需保留一份被 Git 忽略的本机配置，可复制为 `bench.local.yaml`，并在运行时显式指定。
 
 ```bash
 cp -n config.yaml bench.local.yaml
+python run.py --config bench.local.yaml --dry-run
 ```
 
 ```yaml
@@ -42,7 +43,7 @@ warmup: 8
 ```
 
 - 把示例模型名和地址换成服务商提供的实际值。Messages 接口使用 `protocol: anthropic`，地址通常以 `/v1/messages` 结尾。
-- 优先读取 `model.api_key`。填好后直接运行，无需设置环境变量。建议写在 `bench.local.yaml`，分享或提交项目前清空配置中的密钥。
+- 优先读取 `model.api_key`。默认配置文件受 Git 跟踪，建议使用环境变量或将密钥写入单独指定的 `bench.local.yaml`，不要提交密钥。
 - 分词器默认按模型名自动选择，首次使用可能需要联网下载。离线时可在 `model` 下添加 `tokenizer`，填写匹配的分词器目录绝对路径。
 
 如果 `api_key` 留空或省略，才需要在当前 Bash 终端设置环境变量：
@@ -53,13 +54,13 @@ export MODEL_API_KEY
 echo
 ```
 
-日常只需调整 `perf.buckets`（输入档位）、`perf.concurrency`（并发数）和顶层 `warmup`（每组额外预热次数）。默认两档各跑 1、4 并发，正式请求 120 次，预热 32 次，合计 **152 次**。档位和并发可填单值或列表。更多选项见[内置默认值](settings.py)。
+日常只需调整 `perf.buckets`（输入档位）、`perf.concurrency`（并发数）和顶层 `warmup`（每组额外预热次数）。上面的示例两档各跑 1、4 并发，正式请求 120 次，预热 32 次，合计 **152 次**。档位和并发可填单值或列表。更多选项见[内置默认值](settings.py)。
 
 ## 3. 按配置执行
 
 **先核对模型上下文窗口。** `128k` 档输入范围为 112,000–144,000 Token，`200k` 档为 180,000–220,000 Token，还需预留输出空间（默认 4,096 Token）。只测一个档位时，可填写 `buckets: [128k]` 或 `buckets: [200k]`。
 
-在项目根目录运行。配置优先级从高到低为 `--config 文件路径`、项目根目录的 `bench.local.yaml`、`config.yaml`。每次只读一份，启动时会显示文件名。选中的文件有误时直接报错。
+在项目根目录运行。省略 `--config` 时只读取 `config.yaml`，即使存在 `bench.local.yaml` 也不会自动切换。启动时会显示选中的文件名。文件缺失或配置有误时直接报错。
 
 ```bash
 # 仅预览当前配置，不发送请求
@@ -69,7 +70,7 @@ python run.py --dry-run
 python run.py
 ```
 
-需要临时使用公开模板时，运行 `python run.py --config config.yaml --dry-run`。
+需要使用本机配置时，运行 `python run.py --config bench.local.yaml`。
 
 如需固定本机环境，可在项目根目录的 `.env` 中按 `名称=路径` 每行填写一项，无需引号。仅支持 `PERF_WSL_PYTHON`（WSL Python 路径）和 `PERF_TOKENIZERS`（分词器根目录），已有环境变量优先。
 
@@ -100,9 +101,13 @@ python run.py --bucket 128k,200k --concurrency 1,8,16 --warmup 8 --dry-run
 
 ## 4. 查看与分享结果
 
-终端会打印本次的 `results/<时间戳>/` 目录。**report.html** 可以离线打开。「核心性能指标」和 **report.xlsx** 首个工作表「核心指标」按执行计划的上下文顺序、组内并发升序展示全部实测组。切换上下文只更新下方七张趋势图。展开「完整性能指标」可查看全部字段。存在失败请求时，失败汇总和已启用的失败明细会自动展开，可按请求 ID 或状态码筛选明细。
+终端会打印本次的 `results/<时间戳>/` 目录。HTML 和 Excel 报告按 `model.name` 命名，例如 `deepseek-flash.html` 和 `deepseek-flash.xlsx`。模型名中的斜杠、冒号等文件名非法字符会替换为下划线。离线重建时使用 `metrics.json` 中记录的模型名。
+
+HTML 可以离线打开。「核心性能指标」和 Excel 首个工作表「核心指标」按执行计划的上下文顺序、组内并发升序展示全部实测组。切换上下文只更新下方七张趋势图。展开「完整性能指标」可查看全部字段。存在失败请求时，失败汇总和已启用的失败明细会自动展开，可按请求 ID 或状态码筛选明细。
 
 - 概览成功率为所有组成功请求数之和除以实际记录的正式请求总数，预热单列。
+- 「失败汇总」按阶段和错误类型计数。「失败明细」记录 HTTP 状态码、可用的请求 ID 和服务端错误原文，敏感凭据会脱敏。网络异常没有 HTTP 响应时，状态码留空并显示异常信息。Excel 中超长正文按列续写。
+- `metrics.json` 各组的 `errors` 和 `warmup_errors` 分别保存正式和预热错误，字段包括 `http_status` 和 `error`。关闭 `include_warmup` 时，HTML 和 Excel 不展示预热失败。旧报告中未保存的错误信息无法通过重建恢复。
 - TTFT 取首个响应块时延，按 P50、P95、P90 展示，单位为秒，保留 4 位小数。
 - Rate 按 P5、P50、P95 展示单请求生成速度，单位为 Token/s，保留 2 位小数。只统计输出至少 5 Token 且总时延减去首包时延至少 0.1 秒的成功请求。每条请求的速度为输出 Token 数除以这段时间。TTFT 和 Rate 均在组内独立计算分位数。
 - Avg Cache Hit Ratio 沿用 `cache_pct`，按有效样本的命中 Token 总数除以输入 Token 总数计算。无有效样本时沿用可用的 EvalScope 汇总值。缺失显示为「—」，实际零值显示为 0.00%。

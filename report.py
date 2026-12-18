@@ -78,9 +78,36 @@ def cached(messages):
     return None
 
 
-def redact(value):
-    text = re.sub(r'(?i)(bearer\s+|(?:api[_-]?key|authorization|token|password)["\x27: =]+)[^\s,}"\x27]+',r'\1***',str(value))
-    return re.sub(r'sk-[\w-]+','***',text)[:360]
+FAILURE_TAG = "__kunlunpulse_failure__"
+
+
+def redact(value, api_key=""):
+    if value is None:
+        return None
+    text = str(value)
+    if api_key:
+        text = text.replace(api_key, "***")
+    text = re.sub(r'(?i)(\bbearer\s+)[^\s,}"\x27]+', r'\1***', text)
+    text = re.sub(r'(?i)(\b(?:api[_-]?key|authorization|token|access_token|password)["\x27]?\s*[:=]\s*["\x27]?)(?:bearer\s+)?[^\s,}"\x27]+',
+                  r'\1***', text)
+    return re.sub(r'\bsk-[\w-]+', '***', text)
+
+
+def failure_record(point, phase, detail):
+    status = detail.get("http_status")
+    msg = detail.get("error")
+    request_id = detail.get("request_id")
+    if not request_id and isinstance(msg, str) and msg.lstrip().startswith("{"):
+        try:
+            payload = json.loads(msg)
+            request_id = payload.get("request_id") or payload.get("requestId")
+        except ValueError:
+            pass
+    match = re.search(r'\b[45]\d\d\b|timeout|disconnect|connection|interrupt', msg or "", re.I)
+    kind = f"HTTP {status}" if status else (match[0] if match else "其他")
+    return dict(bucket=point["bucket"], p=point["parallel"], phase=phase, time=detail.get("time"),
+                request_id=redact(request_id), http_status=status, kind=kind,
+                error=msg if msg is not None else "无响应详情")
 
 
 def distribution(out, name, values):
@@ -97,7 +124,8 @@ def distribution(out, name, values):
 
 def collect(folder, point, code, compact=None):
     warm = folder/"warmup.json"
-    info = json.loads(warm.read_text()) if warm.exists() else {}
+    info = json.loads(warm.read_text(encoding="utf8")) if warm.exists() else {}
+    warm_errors = [failure_record(point, "预热", e) for e in info.pop("errors", [])]
     errors, rows, intervals = [], [], []
     db = next(folder.rglob("benchmark_data.db"),None)
     if db:
@@ -113,10 +141,15 @@ def collect(folder, point, code, compact=None):
                     if itl:
                         intervals.extend(x for x in (json.loads(itl) or []) if isinstance(x,(int,float)))
                 else:
-                    msg = redact(msgs or r.get("error") or "无响应详情")
-                    match = re.search(r'\b[45]\d\d\b|timeout|disconnect|connection|interrupt',msg,re.I)
-                    errors.append(dict(bucket=point["bucket"],p=point["parallel"],time=r["start_time"],
-                                       request_id=redact(r.get("request_id")),kind=match[0] if match else "其他",error=msg))
+                    last = msgs[-1] if isinstance(msgs, list) and msgs else None
+                    detail = last.get(FAILURE_TAG) if isinstance(last, dict) else None
+                    if not isinstance(detail, dict):
+                        # 兼容没有额外诊断记录的历史数据库。
+                        detail = dict(http_status=r.get("status_code"), time=r["start_time"],
+                                      request_id=r.get("request_id"), error=redact(r.get("error") or msgs or None))
+                    error = failure_record(point, "正式", detail)
+                    errors.append(error)
+                    r.update(http_status=error["http_status"], error=error["error"], request_id=error["request_id"])
                 rows.append(r)
     if compact:
         (compact/f"{point['bucket']}_p{point['parallel']}.jsonl").write_text(
@@ -164,12 +197,33 @@ def collect(folder, point, code, compact=None):
                 m.update(cache_source="EvalScope",cache_pct=value)
     state = "执行异常" if code else "记录不完整" if n!=point["total"] or info.get("actual",0)!=point["warmup"] else "完成"
     m["state"] = state
-    return dict(state=state,exit_code=code,metrics=m,errors=errors,
+    return dict(state=state,exit_code=code,metrics=m,errors=errors,warmup_errors=warm_errors,
                 warmup=dict(bucket=point["bucket"],parallel=point["parallel"],planned=point["warmup"],**info))
 
 def matrix(rows):
     keys = list(dict.fromkeys(k for row in rows for k in row))
     return [keys] + [[row.get(k) for k in keys] for row in rows] if keys else [["无记录"]]
+
+
+def failure_tables(errors):
+    summary = Counter((e.get("phase", "正式"), e["kind"]) for e in errors)
+    counts = [["阶段", "类型", "次数"]] + [[phase, kind, n] for (phase, kind), n in summary.items()]
+    details = [["上下文", "并发", "阶段", "HTTP 状态码", "请求 ID", "开始时间", "类型", "服务端错误原文 / 异常信息"]]
+    for e in errors:
+        msg = e.get("error")
+        details.append([e.get("bucket"), e.get("p"), e.get("phase", "正式"), e.get("http_status"),
+                        e.get("request_id"), e.get("time"), e["kind"], "（空响应体）" if msg == "" else msg])
+    return counts, details
+
+
+def report_stem(model_name):
+    """模型标识可能带有供应商前缀或版本分隔符，仅用于文件名时替换。"""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(model_name or "").strip())
+    # 为扩展名留出空间，兼容 Linux 的文件名长度限制和 Windows 保留名。
+    name = name.encode("utf8")[:248].decode("utf8", errors="ignore").rstrip(" .")
+    if re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", name.partition(".")[0].rstrip(), re.I):
+        name = "_" + name
+    return name or "report"
 
 
 def write_reports(root, data):
@@ -194,19 +248,21 @@ def write_reports(root, data):
     }
     if opt["include_warmup"]:
         sheets["预热记录"] = matrix([r["warmup"] for r in results])
-    sheets["失败汇总"] = [["类型", "次数"]] + [list(x) for x in Counter(e["kind"] for e in errors).items()]
+        errors.extend(e for r in results for e in r.get("warmup_errors", []))
+    sheets["失败汇总"], details = failure_tables(errors)
     if opt["include_failure_details"]:
-        sheets["失败明细"] = matrix(errors)
+        sheets["失败明细"] = details
+    stem = report_stem(cfg["model"].get("name"))
     if opt["excel"]:
-        write_excel(root / "report.xlsx", sheets)
+        write_excel(root / f"{stem}.xlsx", sheets)
     if opt["html"]:
-        write_html(root / "report.html", data, sheets, ordered)
+        write_html(root / f"{stem}.html", data, sheets, ordered)
     print("结果目录", root)
 
 
 def write_excel(path, sheets):
     from openpyxl import Workbook
-    from openpyxl.styles import PatternFill, Font
+    from openpyxl.styles import Alignment, PatternFill, Font
     from openpyxl.utils import get_column_letter
 
     wb = Workbook()
@@ -214,11 +270,19 @@ def write_excel(path, sheets):
     wb.remove(wb.active)
     for title, rows in sheets.items():
         ws = wb.create_sheet(title)
+        if title == "失败明细":
+            # Excel 每个单元格最多 32767 字符。长正文拆列，保留一条请求一行。
+            parts = [row[:-1] + [row[-1][i:i+16000] for i in range(0, len(row[-1]), 16000)]
+                     if isinstance(row[-1], str) else row for row in rows[1:]]
+            extra = max((len(r) - len(rows[0]) for r in parts), default=0)
+            rows = [rows[0] + [f"错误原文续 {i+1}" for i in range(extra)], *parts]
         for index, row in enumerate(rows, 1):
-            ws.append([re.sub(r'[\x00-\x1f]', " ", x) if isinstance(x, str) else x for x in row])
+            ws.append([re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', " ", x) if isinstance(x, str) else x for x in row])
             for cell in ws[index]:
-                if cell.data_type == "f":
+                if cell.data_type in ("f", "e"):
                     cell.data_type = "s"
+                if title == "失败明细" and cell.column >= 8:
+                    cell.alignment = Alignment(wrap_text=True, vertical="top")
                 if isinstance(cell.value, float):
                     cell.number_format = "0.000000"
         for c in ws[1]:
@@ -228,6 +292,10 @@ def write_excel(path, sheets):
         if title == "测试配置":
             ws.column_dimensions["A"].width = 36
             ws.column_dimensions["B"].width = 64
+        if title == "失败明细":
+            ws.column_dimensions["E"].width = 40
+            for col in range(8, ws.max_column + 1):
+                ws.column_dimensions[get_column_letter(col)].width = 88
         ws.freeze_panes = "C2" if title == "核心指标" else "B2"
         if title == "核心指标":
             for col, (key, _) in enumerate(CORE_METRICS, 3):
@@ -295,7 +363,7 @@ def write_html(path, data, sheets, metrics):
         if title not in sheets:
             continue
         label = "完整性能指标" if title == "性能指标" else title
-        opened = " open" if failed and title.startswith("失败") else ""
+        opened = " open" if (failed or len(sheets["失败汇总"]) > 1) and title.startswith("失败") else ""
         search = ('<label>筛选失败明细 <input type="search" id="search" placeholder="档位、状态码或请求 ID"></label>'
                   if title == "失败明细" else "")
         rows = "".join(tr(row) for row in sheets[title])

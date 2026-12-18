@@ -25,8 +25,7 @@ def load_runtime_paths():
 
 
 def default_config():
-    local = ROOT / "bench.local.yaml"
-    return local if local.exists() else ROOT / "config.yaml"
+    return ROOT / "config.yaml"
 
 
 def launch_wsl():
@@ -95,7 +94,7 @@ def main():
     from report import write_reports, collect
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action",nargs="?",choices=["bench","report"],default="bench")
-    parser.add_argument("--config", type=Path, help="指定配置文件，默认优先使用 bench.local.yaml，其次 config.yaml")
+    parser.add_argument("--config", type=Path, help="指定配置文件，默认读取项目根目录的 config.yaml")
     parser.add_argument("--input",type=Path)
     parser.add_argument("--profile",choices=["custom","standard"])
     parser.add_argument("--bucket", help="输入档位，可选 128k、200k，多个档位用英文逗号分隔")
@@ -173,13 +172,11 @@ def main():
                 tokenizer = prepare_tokenizer(pt["tokenizer"], tmp)
                 code = execute(folder, cfg, dict(pt, tokenizer=tokenizer), api_key)
                 result = collect(folder,pt,code,root if retention=="compact" else None)
-                if api_key:
-                    for error in result["errors"]:
-                        for key in ("error", "request_id"):
-                            error[key] = error[key].replace(api_key, "***")
                 data["results"].append(result)
                 (root/"metrics.json").write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf8")
-            print(name,result["state"],result["metrics"]["requests"],flush=True)
+            metrics = result["metrics"]
+            print(name, result["state"], f"正式成功 {metrics['success']}/{metrics['requests']}",
+                  f"预热失败 {result['warmup'].get('failed', 0)}", flush=True)
             if result["state"]!="完成" and not ex["continue_on_error"]:
                 break
     finally:

@@ -32,12 +32,12 @@ class Handler(BaseHTTPRequestHandler):
 
 def check_reports(folder, results):
     from openpyxl import load_workbook
-    workbook = load_workbook(folder / "report.xlsx")
+    workbook = load_workbook(folder / "mock.xlsx")
     assert workbook["性能指标"].max_row == len(results) + 1
     sheet = workbook.active
     assert sheet.title == "核心指标" and sheet.freeze_panes == "C2"
     assert sheet.auto_filter.ref == sheet.dimensions
-    html = (folder / "report.html").read_text(encoding="utf8")
+    html = (folder / "mock.html").read_text(encoding="utf8")
     labels = ["上下文", "并发", "P50 TTFT(s)", "P95 TTFT(s)", "P90 TTFT(s)", "P5 Rate(t/s)",
               "P50 Rate(t/s)", "P95 Rate(t/s)", "Avg Cache Hit Ratio"]
     assert [cell.value for cell in sheet[1]] == labels
@@ -49,7 +49,10 @@ def check_reports(folder, results):
 
 def report_only():
     """不依赖模型、分词器或 EvalScope 的本地报告回归检查。"""
-    from report import write_reports
+    from report import report_stem, write_reports
+    assert report_stem("deepseek-v4.1-flash") == "deepseek-v4.1-flash"
+    assert report_stem("org/model:1") == "org_model_1"
+    assert report_stem("CON") == "_CON"
     cfg = dict(model=dict(name="mock", protocol="openai"),
                report=dict(html=True, excel=True, include_warmup=False, include_failure_details=False))
     plan = [dict(bucket="200k", parallel=1), dict(bucket="128k", parallel=4)]
@@ -68,6 +71,26 @@ def report_only():
         assert [c.value for c in sheet[3][2:]] == ["—"] * 7
         assert all(v in html for v in ("75.00%", "0.0000", "98.45%"))
         assert 'id="search"' not in html and "预热记录" not in html
+        from openpyxl import load_workbook
+        from report import redact, failure_record
+        from run import default_config
+        assert default_config() == ROOT / "config.yaml"
+        cfg["report"].update(include_warmup=True, include_failure_details=True)
+        for r in results:
+            r["warmup"] = {}
+        body = '{"error":"<limit>","request_id":"test-429"}'
+        results[0]["errors"] = [failure_record(plan[1], "正式", dict(http_status=429, error=body))]
+        results[0]["warmup_errors"] = [failure_record(plan[1], "预热", dict(
+            http_status=401, error=redact("Bearer secret-value " + "a"*400)))]
+        write_reports(folder, dict(run="mock", config=cfg, plan=plan, results=results, evalscope="1.9.1"))
+        html = (folder / "mock.html").read_text(encoding="utf8")
+        assert "HTTP 429" in html and "&lt;limit&gt;" in html and "secret-value" not in html
+        wb = load_workbook(folder / "mock.xlsx")
+        details = wb["失败明细"]
+        assert details["D2"].value == 429 and details["E2"].value == "test-429"
+        assert details["H2"].value == body and details["C3"].value == "预热"
+        assert details["D3"].value == 401 and details["H3"].value.endswith("a"*400)
+        wb.close()
     print("PASS: offline reports")
 
 
